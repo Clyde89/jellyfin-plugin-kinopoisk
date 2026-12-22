@@ -37,79 +37,20 @@ jobs:
   release:
     name: Собран и опубликован релиз
     if: github.ref == 'refs/heads/develop'
-    runs-on: [self-hosted, Linux, X64, kinopoisk-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
-    defaults:
-      run:
-        working-directory: ${{ github.workspace }}/kinopoisk-release-source
-
     steps:
-      - name: Получены исходники через Git
-        working-directory: ${{ github.workspace }}
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          source_dir="${RUNNER_TEMP}/kinopoisk-release-source"
-          mkdir -p "$source_dir"
-          git -C "$source_dir" init --quiet
-          git -C "$source_dir" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git -C "$source_dir" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 fetch --tags origin "+refs/heads/*:refs/remotes/origin/*"
-          git -C "$source_dir" fetch origin "$GITHUB_SHA"
-          git -C "$source_dir" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$source_dir" rev-parse HEAD)" = "$GITHUB_SHA"
-          source_link="${GITHUB_WORKSPACE}/kinopoisk-release-source"
-          if [[ -L "$source_link" ]]; then
-            test "$(readlink "$source_link")" = "$source_dir"
-            unlink "$source_link"
-          fi
-          test ! -e "$source_link"
-          ln -s "$source_dir" "$source_link"
-          upload_dir="${GITHUB_WORKSPACE}/kinopoisk-upload-action"
-          upload_sha=043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-          if [[ ! -d "${upload_dir}/.git" ]]; then
-            test ! -e "$upload_dir"
-            mkdir -p "$upload_dir"
-            git -C "$upload_dir" init --quiet
-            git -C "$upload_dir" remote add origin https://github.com/actions/upload-artifact.git
-          fi
-          test "$(git -C "$upload_dir" remote get-url origin)" = https://github.com/actions/upload-artifact.git
-          if [[ "$(git -C "$upload_dir" rev-parse --verify HEAD 2>/dev/null || true)" != "$upload_sha" ]]; then
-            git -C "$upload_dir" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 fetch --no-tags --depth=1 origin "$upload_sha"
-          fi
-          git -C "$upload_dir" checkout --quiet --force --detach "$upload_sha"
-          test "$(git -C "$upload_dir" rev-parse HEAD)" = "$upload_sha"
-
-          release_action_dir="${GITHUB_WORKSPACE}/kinopoisk-release-action"
-          release_action_sha=1853d73993c8ca1b2c9c1a7fede39682d0ab5c2a
-          if [[ ! -d "${release_action_dir}/.git" ]]; then
-            test ! -e "$release_action_dir"
-            mkdir -p "$release_action_dir"
-            git -C "$release_action_dir" init --quiet
-            git -C "$release_action_dir" remote add origin https://github.com/softprops/action-gh-release.git
-          fi
-          test "$(git -C "$release_action_dir" remote get-url origin)" = https://github.com/softprops/action-gh-release.git
-          git -C "$release_action_dir" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 fetch --no-tags --depth=1 origin "$release_action_sha"
-          git -C "$release_action_dir" checkout --quiet --force --detach "$release_action_sha"
-          test "$(git -C "$release_action_dir" rev-parse HEAD)" = "$release_action_sha"
+      - name: Получены исходники
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Подключён .NET SDK
-        timeout-minutes: 7
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sdk_dir="${RUNNER_WORKSPACE}/../kinopoisk-tools/dotnet"
-          mkdir -p "$sdk_dir"
-          if [[ ! -x "${sdk_dir}/dotnet" ]] || ! "${sdk_dir}/dotnet" --list-sdks | grep -q '^10\.0\.402 '; then
-            curl --fail --show-error --silent --location --max-time 60 \
-              https://dot.net/v1/dotnet-install.sh --output "${RUNNER_TEMP}/install-dotnet.sh"
-            bash "${RUNNER_TEMP}/install-dotnet.sh" --version 10.0.402 \
-              --install-dir "$sdk_dir" --no-path \
-              --azure-feed https://dotnetcli.blob.core.windows.net/dotnet
-          fi
-          echo "$sdk_dir" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$sdk_dir" >> "$GITHUB_ENV"
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.402'
 
       - name: Проверены параметры релиза
         shell: bash
@@ -258,12 +199,12 @@ jobs:
           echo "RELEASE_SHA256=${sha256}" >> "$GITHUB_ENV"
 
       - name: Опубликован GitHub Release
-        uses: ./kinopoisk-release-action
+        uses: softprops/action-gh-release@1853d73993c8ca1b2c9c1a7fede39682d0ab5c2a # v2.5.3
         with:
           tag_name: v${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           name: ${{ env.RELEASE_TITLE }}
-          body_path: ${{ runner.temp }}/kinopoisk-release-source/release-notes.md
+          body_path: release-notes.md
           files: |
             ${{ env.RELEASE_FILE }}
             ${{ env.RELEASE_FILE }}.sha256
@@ -286,13 +227,13 @@ jobs:
           python3 tools/ci/release_control.py cleanup
 
       - name: Опубликован архив проверки
-        uses: ./kinopoisk-upload-action
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kinopoisk-release-${{ env.VERSION }}
           path: |
             ${{ env.RELEASE_FILE }}
             ${{ env.RELEASE_FILE }}.sha256
-            ${{ runner.temp }}/kinopoisk-release-source/release-notes.md
+            release-notes.md
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
