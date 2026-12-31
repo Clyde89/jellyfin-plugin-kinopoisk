@@ -6,7 +6,7 @@
     <Version>12.1.0.7</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
     <FileVersion>$(Version)</FileVersion>
-    <InformationalVersion>$(Version)-review.1</InformationalVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
     <Authors>Clyde89; LinFor; skrashevich</Authors>
     <Company>Clyde89; LinFor; skrashevich</Company>
     <Product>КиноПоиск</Product>
@@ -25,6 +25,7 @@
     <None Remove="Configuration\configPage.html" />
     <None Remove="Configuration\runtimeStatusRefresh.html" />
     <None Remove="Web\kinopoiskDetailPageLifecycle.js" />
+    <None Remove="Web\kinopoiskEnhancedIntegration.js" />
     <None Remove="Web\kinopoiskWidgetTrailerPlayer.js" />
     <None Remove="Web\kinopoiskEnhancedPresentation.js" />
     <None Remove="Web\kinopoiskReviewsIntegration.js" />

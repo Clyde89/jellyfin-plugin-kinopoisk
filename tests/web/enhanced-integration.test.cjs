@@ -64,6 +64,26 @@ test('отсутствующий Enhanced не получил ни одного 
     } finally { r.dom.window.close(); }
 });
 
+for (const state of ['disabled', 'pending', 'unknown']) {
+    test('в состоянии ' + state + ' запросы к Enhanced не отправлялись до подтверждения готовности', async () => {
+        let available = false;
+        const r = runtime({ inventory: () => response({ enhanced: {
+            available, state: available ? 'available' : state
+        } }) });
+        try {
+            const lookup = () => Promise.all(Array.from({ length: 11 }, (_, i) => r.resolve('tt' + (1100000 + i))));
+            assert.ok((await lookup()).every(id => id === null));
+            available = true;
+            r.tick(59000);
+            assert.ok((await lookup()).every(id => id === null));
+            assert.deepEqual(r.calls.map(call => call.path), ['/KinopoiskRequests/integrations']);
+            r.tick(1001);
+            assert.equal(await r.resolve('tt1100000'), '501');
+            assert.equal(r.calls.filter(call => call.path.includes('/tmdb/find/')).length, 1);
+        } finally { r.dom.window.close(); }
+    });
+}
+
 test('наличие глобального объекта Enhanced не подменило серверную проверку', async () => {
     const r = runtime();
     try {
