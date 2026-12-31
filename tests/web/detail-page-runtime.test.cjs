@@ -38,8 +38,18 @@ function createRuntime(body, itemFactory, responseFactory) {
     };
     window.fetch = async (url, options) => {
         requests.push({ url: String(url), options });
+        if (String(url) === '/KinopoiskRequests/integrations') {
+            return jsonResponse({ enhanced: { available: window.__fixtureEnhanced === true,
+                state: window.__fixtureEnhanced ? 'available' : 'missing' } });
+        }
+        if (String(url) === '/JellyfinEnhanced/public-config') {
+            const response = await responseFactory(String(url));
+            const config = await response.json();
+            return jsonResponse({ TmdbEnabled: true, ...config }, response.status);
+        }
         return responseFactory(String(url));
     };
+    window.eval(readScript('kinopoiskEnhancedIntegration.js'));
     return { dom, window, requests };
 }
 
@@ -399,6 +409,7 @@ async function createProxyRecommendation(itemOverrides = {}, options = {}) {
         if (url.endsWith('/request')) { return options.request ? options.request() : jsonResponse({ id: 77 }); }
         throw new Error('Unexpected proxy request: ' + url);
     });
+    runtime.window.__fixtureEnhanced = options.enhanced === true;
     if (options.manualRefresh) {
         runtime.window.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 100, height: 100, top: 0, bottom: 100, left: 0, right: 100 });
         const originalTimeout = runtime.window.setTimeout.bind(runtime.window);
@@ -478,7 +489,7 @@ test('сломанные клиентские модули Enhanced не бло�
 });
 
 test('ошибка расширенного окна Enhanced возвращает подтверждение без потери обычного запроса', async () => {
-    const runtime = await createProxyRecommendation({}, { status: url => jsonResponse(url.startsWith('/KinopoiskRequests/')
+    const runtime = await createProxyRecommendation({}, { enhanced: true, status: url => jsonResponse(url.startsWith('/KinopoiskRequests/')
         ? { provider: 'enhanced' } : { active: true, userFound: true, jellyseerrUserId: '17' }) });
     try {
         let advancedCalls = 0;
@@ -603,7 +614,7 @@ for (const status of [403, 409, 429, 503]) {
 }
 
 test('правило Seerr применено только к подходящему фильму и пользователю', async () => {
-    const runtime = await createProxyRecommendation({}, { status: url => jsonResponse(url.startsWith('/KinopoiskRequests/') ? { provider: 'enhanced' } : { active: true, userFound: true, jellyseerrUserId: '17' }), rules: [
+    const runtime = await createProxyRecommendation({}, { enhanced: true, status: url => jsonResponse(url.startsWith('/KinopoiskRequests/') ? { provider: 'enhanced' } : { active: true, userFound: true, jellyseerrUserId: '17' }), rules: [
         { id: 1, radarrServiceId: 9, users: '99', profileId: 1 },
         { id: 2, radarrServiceId: 2, users: '17', profileId: 3, rootFolder: '/movies', tags: '4|5' }
     ] });
@@ -673,6 +684,7 @@ test('автоматическое подключение без Enhanced ост
 
 test('автоматически обнаруженный Enhanced обслуживает запрос без клиентских модулей', async () => {
     const runtime = await createProxyRecommendation({}, {
+        enhanced: true,
         status: url => jsonResponse(url.startsWith('/KinopoiskRequests/')
             ? { provider: 'enhanced', active: false, userFound: false }
             : { active: true, userFound: true, jellyseerrUserId: '17' })
@@ -852,6 +864,7 @@ for (const url of ['https://seerr.example/subpath', 'http://192.168.1.1:5055', '
 
 test('Enhanced предоставляет адрес ссылки и квоту без клиентских модулей', async () => {
     const runtime = await createProxyRecommendation({ mediaType: 'tv' }, {
+        enhanced: true,
         status: url => jsonResponse(url.startsWith('/KinopoiskRequests/') ? { provider: 'enhanced' }
             : { active: true, userFound: true, jellyseerrUserId: '17' }), link: { mode: 'auto', url: '' }
     });
@@ -921,6 +934,7 @@ test('автоматическое одобрение из ответа Seerr с
 for (const [mode, expected] of [['auto', 'https://public.example/seerr'], ['local', 'http://legacy-seerr:5055']]) {
     test('Enhanced сохранил выбор локального адреса и сопоставление адреса Jellyfin: ' + mode, async () => {
         const runtime = await createProxyRecommendation({}, {
+            enhanced: true,
             status: url => jsonResponse(url.startsWith('/KinopoiskRequests/') ? { provider: 'enhanced' }
                 : { active: true, userFound: true, jellyseerrUserId: '17' }),
             link: { mode, url: '' }, enhancedConfig: { JellyseerrBaseUrl: 'http://legacy-seerr:5055',
@@ -989,5 +1003,71 @@ test('живые статусы возобновлены после возвра
         runtime.window.document.dispatchEvent(new runtime.window.Event('scroll'));
         await waitFor(() => card.querySelector('.kp-similar-card__request').textContent === 'Доступно', 'Обновление после прокрутки не возобновлено.');
         assert.equal(requestPosts(runtime).length, 0);
+    } finally { runtime.dom.window.close(); }
+});
+
+
+test('дополнительная подборка дождалась статуса и восстановилась после подключения', async () => {
+    const runtime = await createRecommendationRuntime();
+    let complete;
+    let connected = false;
+    let resolutions = 0;
+    runtime.window.KinopoiskTmdbResolver = { resolve: () => { resolutions += 1; return Promise.resolve('1000'); } };
+    runtime.window.KinopoiskRecommendationRequests = {
+        checkUserStatus: () => connected ? Promise.resolve({ active: true, userFound: true })
+            : new Promise(resolve => { complete = resolve; }),
+        fetchSimilarMovies: () => Promise.resolve({ results: [{ id: 1001, title: 'Восстановленная подборка', mediaType: 'movie' }] }),
+        fetchRecommendedMovies: () => Promise.resolve({ results: [] })
+    };
+    try {
+        const tabs = runtime.window.document.querySelectorAll('.kp-recommendations-tab');
+        tabs[1].click();
+        await waitFor(() => complete, 'Проверка подключения не началась.');
+        assert.equal(resolutions, 0, 'Поиск начался до получения статуса подключения.');
+        complete({ active: false, userFound: false });
+        await waitFor(() => runtime.window.document.querySelector('.kp-recommendations-items').textContent.includes('подключите Seerr'),
+            'Не показано отсутствие подключения.');
+        assert.equal(resolutions, 0);
+        connected = true;
+        tabs[0].click();
+        tabs[1].click();
+        await waitFor(() => runtime.window.document.querySelector('.kp-recommendations-items').textContent.includes('Восстановленная подборка'),
+            'Недоступность осталась в кэше после подключения.');
+        assert.equal(resolutions, 1);
+    } finally { runtime.dom.window.close(); }
+});
+
+
+test('временная ошибка Enhanced отличалась от отсутствующего расширения и сохранила автономную карточку', async () => {
+    const runtime = await createRecommendationRuntime({}, url => {
+        if (url === '/KinopoiskRequests/user-status') return jsonResponse({ provider: 'enhanced' });
+        if (url === '/JellyfinEnhanced/public-config') return jsonResponse({}, 503);
+        throw new Error('Неожиданное обращение к интеграции: ' + url);
+    });
+    runtime.window.__fixtureEnhanced = true;
+    runtime.window.eval(readScript('kinopoiskRecommendationSeerrFallback.js'));
+    try {
+        await waitFor(() => runtime.window.document.querySelector('[data-kp-seerr-fallback-state="standalone"]'),
+            'Временная ошибка остановила автономную карточку.');
+        const dialog = await openRecommendation(runtime);
+        await waitFor(() => dialog.textContent.includes('Enhanced временно недоступна'), 'Ошибка названа отсутствием расширения.');
+        assert.equal(runtime.requests.filter(request => request.url.startsWith('/JellyfinEnhanced/')).length, 1);
+        assert.equal(requestPosts(runtime).length, 0);
+    } finally { runtime.dom.window.close(); }
+});
+
+
+test('отсутствующий сервис запросов не объявил отсутствующим установленный Enhanced', async () => {
+    const runtime = await createProxyRecommendation({}, {
+        enhanced: true,
+        status: url => url.startsWith('/KinopoiskRequests/') ? jsonResponse({ provider: 'enhanced' }) : jsonResponse({}, 404)
+    });
+    try {
+        await waitFor(() => runtime.window.document.querySelector('[data-kp-seerr-fallback-state="standalone"]'),
+            'Недоступный сервис заблокировал карточку.');
+        const dialog = await openRecommendation(runtime);
+        await waitFor(() => dialog.textContent.includes('Enhanced временно недоступна'), '404 сервиса подменил состояние плагина.');
+        assert.equal((await runtime.window.KinopoiskEnhancedIntegration.status()).available, true);
+        assert.equal(runtime.requests.filter(request => request.url === '/JellyfinEnhanced/jellyseerr/user-status').length, 1);
     } finally { runtime.dom.window.close(); }
 });
